@@ -116,6 +116,8 @@ import {
   sitemapArchiveWeeks,
   SITEMAP_ARCHIVE_WEEKS,
   SITEMAP_FIRST_MONTH,
+  SITEMAP_INDEX_WINDOW_DAYS,
+  sitemapIndexFirstMonth,
   NEWS_LIMIT,
 } from "./sitemaps";
 import { cacheLife } from "next/cache";
@@ -364,8 +366,43 @@ describe("getCurrentSitemapMonth", () => {
   });
 });
 
+describe("sitemapIndexFirstMonth", () => {
+  const at = (iso: string) => sitemapIndexFirstMonth(Date.parse(iso));
+
+  it("floors at SITEMAP_FIRST_MONTH while the window reaches past it", () => {
+    expect(at("2026-05-10T00:00:00.000Z")).toBe(SITEMAP_FIRST_MONTH);
+  });
+
+  it("walks back SITEMAP_INDEX_WINDOW_DAYS and keeps that whole month", () => {
+    // 2026-12-06 minus 60 days is 2026-10-07, so October is still advertised
+    // even though only its last 25 days fall inside the window.
+    expect(at("2026-12-06T00:00:00.000Z")).toBe("2026-10");
+  });
+
+  it("drops a month the day the window clears its last day", () => {
+    // 2026-12-31 minus 60 days is 2026-11-01: October is out, November is the
+    // oldest month still touched.
+    expect(at("2026-12-30T00:00:00.000Z")).toBe("2026-10");
+    expect(at("2026-12-31T00:00:00.000Z")).toBe("2026-11");
+  });
+
+  it("crosses a year boundary", () => {
+    expect(at("2027-02-15T00:00:00.000Z")).toBe("2026-12");
+  });
+
+  it("never advertises less than the window itself", () => {
+    // The floor is a whole month, so coverage is the window rounded UP.
+    const nowMs = Date.parse("2027-06-17T00:00:00.000Z");
+    const first = sitemapIndexFirstMonth(nowMs);
+    const firstDayOfFirstMonth = Date.parse(`${first}-01T00:00:00.000Z`);
+    expect(nowMs - firstDayOfFirstMonth).toBeGreaterThanOrEqual(
+      SITEMAP_INDEX_WINDOW_DAYS * 86_400_000,
+    );
+  });
+});
+
 describe("getSitemapIndexXml", () => {
-  it("lists the 4 fixed files plus every month through the current one", () => {
+  it("lists the 4 fixed files plus only the months inside the window", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-28T12:00:00.000Z"));
     try {
@@ -374,10 +411,31 @@ describe("getSitemapIndexXml", () => {
         expect(xml).toContain("https://tayf.test/sitemaps/sources.xml");
         expect(xml).toContain("https://tayf.test/sitemaps/news.xml");
         expect(xml).toContain("https://tayf.test/sitemaps/hubs.xml");
-        for (const m of ["2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09"]) {
+        // 2026-09-28 minus 60 days is 2026-07-30.
+        for (const m of ["2026-07", "2026-08", "2026-09"]) {
           expect(xml).toContain(`https://tayf.test/sitemaps/clusters-${m}.xml`);
         }
+        // Advertised before cost-3, out of the window now. The files
+        // themselves still serve: parseSitemapFile is unchanged.
+        for (const m of ["2026-04", "2026-05", "2026-06"]) {
+          expect(xml).not.toContain(`clusters-${m}.xml`);
+        }
         expect(xml).not.toContain("clusters-2026-10.xml");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps serving a month it no longer advertises", () => {
+    // The de-indexing risk of cost-3 is the index losing a month AND the file
+    // 404ing. Only the first is intended.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-28T12:00:00.000Z"));
+    try {
+      return getSitemapIndexXml("https://tayf.test").then((xml) => {
+        expect(xml).not.toContain("clusters-2026-04.xml");
+        expect(parseSitemapFile("clusters-2026-04.xml")).toEqual({ month: "2026-04" });
       });
     } finally {
       vi.useRealTimers();

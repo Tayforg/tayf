@@ -292,16 +292,49 @@ export async function getCurrentSitemapMonth(): Promise<string> {
   return utcMonthKey(Date.now());
 }
 
-/** No DB. Lists the 4 fixed files plus one clusters-YYYY-MM.xml per month
- *  from SITEMAP_FIRST_MONTH through the current UTC month. The index route
+/** How far back the sitemap index advertises cluster months (cost-3).
+ *
+ *  Every request from a UA in `htmlLimitedBots` is an uncached full render:
+ *  measured on prod 2026-12-06, Googlebot and GPTBot get
+ *  `X-Vercel-Cache: BYPASS` + `Cache-Control: private, no-cache, no-store` on
+ *  every page, ~56 KB brotli each, while a browser UA and the non-blocking
+ *  bots get a CDN HIT. Route caching cannot change that — the bypass is a
+ *  per-UA matcher `next build` writes into prerender-manifest.json. So the
+ *  only lever on crawl-driven Fast Origin Transfer is how many URLs we invite
+ *  bots to walk, and the index advertised 38,003 of them (37,664 clusters).
+ *
+ *  What this does NOT do: the month files themselves stay reachable.
+ *  `parseSitemapFile` still accepts every month from SITEMAP_FIRST_MONTH, and
+ *  the cluster pages stay crawlable and indexable with self canonicals. An
+ *  archive URL already in the index keeps working and keeps ranking; it just
+ *  loses its discovery path, so the archive decays out of the index over
+ *  months instead of being de-indexed. Lower this number to trade more of the
+ *  archive's long tail for less transfer; raise it to buy the tail back. */
+export const SITEMAP_INDEX_WINDOW_DAYS = 60;
+
+/** The earliest month the index lists at `nowMs`: the UTC month containing
+ *  `nowMs - SITEMAP_INDEX_WINDOW_DAYS`, floored at SITEMAP_FIRST_MONTH.
+ *
+ *  Month granularity means the real coverage is the window rounded UP to whole
+ *  months — a 60-day window spans 3 calendar months on most days and never
+ *  advertises less than the window itself. Pure, so sitemaps.test.ts can pin
+ *  the boundary without a clock. */
+export function sitemapIndexFirstMonth(nowMs: number): string {
+  const earliest = utcMonthKey(nowMs - SITEMAP_INDEX_WINDOW_DAYS * 86_400_000);
+  return earliest < SITEMAP_FIRST_MONTH ? SITEMAP_FIRST_MONTH : earliest;
+}
+
+/** No DB. Lists the 4 fixed files plus one clusters-YYYY-MM.xml per month from
+ *  `sitemapIndexFirstMonth` through the current UTC month. The index route
  *  awaits `connection()` first, so this runs per request (not frozen at
  *  build) and a new month appears within the hour its cache entry lives. */
 export async function getSitemapIndexXml(baseUrl: string): Promise<string> {
   "use cache";
   cacheLife({ revalidate: 3600 });
 
-  const currentMonth = utcMonthKey(Date.now());
-  const months = monthsBetween(SITEMAP_FIRST_MONTH, currentMonth);
+  // ONE clock read, shared by the window floor and the current-month ceiling.
+  const now = Date.now();
+  const months = monthsBetween(sitemapIndexFirstMonth(now), utcMonthKey(now));
 
   const locs = [
     `${baseUrl}/sitemaps/static.xml`,

@@ -365,7 +365,7 @@ Cue phrases are folded lower-case ASCII and open-ended, except a single word of 
 
 **Indexing and the sitemap.** A hub is indexable when `entityHubRobots(result) === undefined`, that is, when the read succeeded and returned at least `ENTITY_HUB_MIN_INDEXABLE` clusters; otherwise it is `noindex, follow`. `CollectionPage` and `BreadcrumbList` JSON-LD are emitted only for indexable hubs. The sitemap follows the same rule:
 
-- `/sitemap.xml` is an index that lists `/sitemaps/hubs.xml` next to `static.xml`, `sources.xml`, `news.xml` and the monthly cluster files.
+- `/sitemap.xml` is an index that lists `/sitemaps/hubs.xml` next to `static.xml`, `sources.xml`, `news.xml` and the monthly cluster files inside the `SITEMAP_INDEX_WINDOW_DAYS` window (cost-3, below).
 - `static.xml` carries only the `/gundem` index page.
 - `news.xml` (the Google News file) is sent with `Cache-Control: public, s-maxage=300, stale-while-revalidate=60`, the same bound as `/rss.xml`, so no CDN copy is served more than 360 s after it was built (the earlier one-hour stale window handed a crawler that polls less often than every 10 minutes the list built at its previous poll).
 - `hubs.xml` is built by `getHubsSitemapXml` (`src/lib/seo/hub-sitemap.ts`). It reads every `RISING_ENTITIES` hub through `getEntityHub` in batches of `HUB_SITEMAP_CONCURRENCY` (8), lists `/gundem/<key>` exactly when the page itself is indexable (so the sitemap never submits a URL the page asks crawlers to skip), and sets `lastmod` to the newest `first_published` among the hub's clusters.
@@ -385,7 +385,9 @@ Cache tags (`cacheTag`) enable targeted invalidation: `clusters`, `clusters-poli
 
 **Settled cluster detail (cost-2).** `getClusterDetailCached` picks its profile from the outcome and then from the cluster's age: a degraded or failed read takes `minutes`, a cluster touched within `SETTLED_AFTER_MS` (7 days) takes `cluster-feed`, and anything older takes `cluster-archive`. A settled detail may therefore be served from cache for up to 30 days rather than 1 hour. That is safe because freshness here is driven by tags, not by the clock: `cluster-consumer` fires `revalidateTag('cluster-detail:<id>')` on every drain that touches the cluster and `/api/cron/headline` does the same after a neutral rewrite, so the window is only the backstop for a change that misses both. It does not affect the blindspot pill's `feedDelayHours` wait: a cluster is only 24 hours past `first_published` when that pill turns on, so its `updated_at` is far inside the 7-day threshold and it is still on `cluster-feed`.
 
-Why: the sitemap index advertises roughly 37.5K `/cluster/[id]` URLs back to April and `robots.txt` invites about 20 search and AI crawlers. On the 1-hour `cluster-feed` expire, every crawl of a months-old cluster was a full re-render (measured 2026-12-05: ~89 KB brotli, ~200 ms), which is where Fast Origin Transfer, ISR Writes and Fluid Active CPU went.
+Why: the sitemap index advertised 38,003 URLs, 37,664 of them `/cluster/[id]` back to April, and `robots.txt` invites about 20 search and AI crawlers. On the 1-hour `cluster-feed` expire, every crawl of a months-old cluster was a full re-render (measured 2026-12-05: ~89 KB brotli, ~200 ms), which is where ISR Writes and Fluid Active CPU went.
+
+What `cluster-archive` does **not** fix is Fast Origin Transfer, because a blocking-metadata bot is never served from the CDN at all. See cost-3 below.
 
 The public Çerçeveleme makbuzu (migration 068) reuses the `cluster-feed` profile and the `cluster-detail:{id}` tag, and only ever runs when `FRAMING_RECEIPT_PUBLIC` is set; /oyun's Çerçeve endpoints (`GET`/`POST /api/oyun/cerceve*`) are always `Cache-Control: no-store`.
 
@@ -400,6 +402,21 @@ AI and answer-engine fetchers are in the list too: GPTBot, OAI-SearchBot, ChatGP
 Drift guard: `src/lib/seo/html-limited-bots.test.ts` reads the AI section of `/robots.txt` (the tokens between `# --- AI / answer-engine bots` and `User-agent: Googlebot`). Every token must match `HTML_LIMITED_BOTS` or sit in the test's `EXEMPT` map with a reason, `EXEMPT` must list exactly the tokens that do not match, and the six search and user-triggered fetchers can never be exempt. Adding an AI user agent to `robots.txt` without doing one of the two fails the test.
 
 Trade-off: a matching UA also bypasses the PPR static shell, so each crawl is a full dynamic render and `generateMetadata` latency lands in the crawler's TTFB. A cold 4-5 s is acceptable for crawlers; it never reaches users. Metadata readers must keep using `createReaderClient()` (4 s cap) so a slow database cannot stall a crawl indefinitely.
+
+The bypass is also **unconditional and uncacheable**, which is the whole of cost-3 below. Measured against production on 2026-12-06 with real user agents:
+
+| UA | `X-Vercel-Cache` | `Cache-Control` | Bytes (br) |
+|---|---|---|---|
+| Chrome | `HIT` | `public, max-age=0, must-revalidate` | 56 KB |
+| CCBot (not in the list) | `HIT` | `public, max-age=0, must-revalidate` | 56 KB |
+| Googlebot | `BYPASS` | `private, no-cache, no-store` | 56 KB |
+| GPTBot | `BYPASS` | `private, no-cache, no-store` | 56 KB |
+
+Every page behaves this way, `/metodoloji` included, so it is not about how cacheable a route is: `next build` writes the UA matcher into `prerender-manifest.json` as `bypassFor`, and Vercel honours it before any cache lookup. No `cacheLife` profile, `"use cache"` boundary or route-level change can make a blocking-metadata bot's response come from the CDN. `/sitemap.xml`, `/sitemaps/*.xml`, `/robots.txt` and `/cluster/<id>/opengraph-image` all return `HIT` for Googlebot, so HTML pages are the only bypassed surface.
+
+**Advertised-URL window (cost-3).** Because the per-request cost of a blocking bot is fixed, the only lever left on crawl-driven Fast Origin Transfer is how many URLs the index invites bots to walk. `getSitemapIndexXml` lists cluster months from `sitemapIndexFirstMonth(now)` through the current UTC month, where the floor is the UTC month containing `now - SITEMAP_INDEX_WINDOW_DAYS` (60 days), never earlier than `SITEMAP_FIRST_MONTH`. Month granularity rounds coverage up, so a 60-day window spans three calendar months on most days and never advertises less than 60 days. On 2026-12-06 that took the index from 38,003 URLs to 17,303.
+
+The month files stay reachable: `parseSitemapFile` still accepts every month from `SITEMAP_FIRST_MONTH`, and an archive cluster page is still crawlable with a self canonical. An already-indexed archive URL keeps working and keeps ranking; it loses its discovery path, so the archive decays out of the index over months rather than being de-indexed. `sitemaps.test.ts` pins both halves — the window boundary, and that a month dropped from the index still parses.
 
 Parity: `src/lib/seo/html-limited-bots.test.ts` asserts the source starts with Next's current default. A Next upgrade that changes `HTML_LIMITED_BOT_UA_RE` fails that test; re-copy the new default into `NEXT_DEFAULT_HTML_LIMITED_BOTS`.
 
