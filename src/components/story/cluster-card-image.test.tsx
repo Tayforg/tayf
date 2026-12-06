@@ -197,7 +197,7 @@ describe("ClusterCardImage — image URL normalisation (ingest-hygiene)", () => 
 });
 
 describe("ClusterCardImage — first-party logo tier (ingest-hygiene)", () => {
-  it("routes a Google S2 favicon logo through /_next/image", () => {
+  it("routes a Google S2 favicon logo through the wsrv proxy", () => {
     const markup = renderToStaticMarkup(
       <ClusterCardImage
         src={null}
@@ -211,7 +211,7 @@ describe("ClusterCardImage — first-party logo tier (ingest-hygiene)", () => {
 
     // `&` is serialised as `&amp;` in markup.
     expect(markup).toContain(
-      'src="/_next/image?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons',
+      'src="https://wsrv.nl/?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons',
     );
     expect(markup).toContain("&amp;w=64&amp;q=75");
   });
@@ -500,8 +500,8 @@ describe("measureIntrinsicWidth (density-corrected naturalWidth, #121)", () => {
   // What next/image emits for the 390px mobile card hero at DPR2: the first
   // deviceSize >= 2 * 390 is 828, so the browser picks the 828w candidate.
   const NEXT_IMG =
-    "/_next/image?url=https%3A%2F%2Fimg.piri.net%2Ffoto.jpg&w=828&q=75";
-  const W_SRCSET = `/_next/image?url=x&w=384&q=75 384w, ${NEXT_IMG} 828w`;
+    "https://wsrv.nl/?url=https%3A%2F%2Fimg.piri.net%2Ffoto.jpg&w=828&q=75&output=webp&we";
+  const W_SRCSET = `https://wsrv.nl/?url=x&w=384&q=75&output=webp&we 384w, ${NEXT_IMG} 828w`;
 
   type Outcome = { kind: "load"; naturalWidth: number } | { kind: "error" };
 
@@ -965,7 +965,7 @@ describe("ClusterCardImage — unlisted image hosts (api-1)", () => {
     expect(markup).toContain("NTV");
     // The S2 logo is routed through the optimizer, which lists that exact path.
     expect(markup).toContain(
-      'src="/_next/image?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons',
+      'src="https://wsrv.nl/?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons',
     );
   });
 

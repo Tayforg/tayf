@@ -23,6 +23,7 @@ import {
   normalizeImageUrl,
 } from "../../../supabase/functions/_shared/image-url";
 import { isAllowedRemoteImageUrl } from "./remote-image-hosts";
+import { proxiedImageUrl } from "./wsrv";
 
 export { isOptimizableImageUrl, isPlaceholderImageUrl, normalizeImageUrl };
 
@@ -62,7 +63,7 @@ export function firstPartyLogoUrl(
     parsed.hostname === "www.google.com" || parsed.hostname === "google.com";
   if (!isGoogle || parsed.pathname !== "/s2/favicons") return u;
   const w = LOGO_WIDTHS.has(width) ? width : DEFAULT_LOGO_WIDTH;
-  return `/_next/image?url=${encodeURIComponent(u)}&w=${w}&q=75`;
+  return proxiedImageUrl(u, w, 75);
 }
 
 /**
@@ -97,7 +98,7 @@ export function optimizedThumbUrl(
   if (normalized === null) return null;
   if (!isOptimizableImageUrl(normalized) || isPlaceholderImageUrl(normalized)) return null;
   if (!isAllowedRemoteImageUrl(normalized)) return null;
-  return `/_next/image?url=${encodeURIComponent(normalized)}&w=${width}&q=${THUMB_QUALITY}`;
+  return proxiedImageUrl(normalized, width, THUMB_QUALITY);
 }
 
 /**

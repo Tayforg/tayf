@@ -159,9 +159,11 @@ import { __resetCacheResilienceForTests } from "@/lib/cache-resilience";
 import { pickHeroCandidates } from "@/lib/images/hero-candidates";
 import { BLINDSPOT } from "../../../supabase/functions/_shared/cluster/blindspot";
 import {
+  SETTLED_AFTER_MS,
   getClusterDetail,
   getClusterDetailOrThrow,
   imageEligibleMembers,
+  isSettledCluster,
 } from "./cluster-detail-query";
 import type { ClusterDetailMember } from "./cluster-detail-query";
 
@@ -248,6 +250,7 @@ beforeEach(() => {
   recallMock.fetchRecallMatchedZones.mockReset();
   recallMock.fetchRecallMatchedZones.mockResolvedValue(new Map());
 });
+
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -2350,10 +2353,32 @@ describe("topic7 pass-through (related stories)", () => {
 
 const GOOD_ID = "11111111-1111-4111-8111-111111111111";
 
-function seedHealthyDetail() {
-  responses.clusters = { maybeSingle: { data: mkClusterRow(), error: null } };
+// A LIVE cluster: complete read, and `updated_at` inside the settled window so
+// the cached body picks `cluster-feed` (cost-2). mkClusterRow's own date is the
+// file's fixed story date (2026-04-17) and is months in the past by now, which
+// would otherwise make every "healthy" seed look like an archive entry.
+function seedHealthyDetail(updatedAt: string = new Date().toISOString()) {
+  responses.clusters = {
+    maybeSingle: { data: mkClusterRow({ updated_at: updatedAt }), error: null },
+  };
   responses.cluster_articles = { returns: { data: [], error: null } };
   responses.sources = { returns: { data: [], error: null } };
+}
+
+/** `updated_at` for a cluster that settled `days` ago. */
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+/**
+ * The narrowest input isSettledCluster actually reads. Cast rather than built
+ * from a full fixture on purpose: if the function ever starts reading a second
+ * field, this stops compiling instead of quietly passing a half-built detail.
+ */
+function mkDetailWithUpdatedAt(updatedAt: string) {
+  return { cluster: { updated_at: updatedAt } } as unknown as Parameters<
+    typeof isSettledCluster
+  >[0];
 }
 
 function clustersQueryCount(): number {
@@ -2383,6 +2408,66 @@ describe("cluster detail cache lifetime", () => {
     // The sources directory has its own `"use cache: remote"` body (inner,
     // runs first); the detail body is the outer one. One literal each.
     expect(vi.mocked(cacheLife).mock.calls).toEqual([["source-directory"], ["cluster-feed"]]);
+  });
+
+  // cost-2 -------------------------------------------------------------------
+  // A settled cluster takes the long window so a crawl of the archive is a
+  // cache hit, not a re-render. Correctness rests on TAG invalidation
+  // (cluster-detail:<id>), which these tests pin alongside the window.
+
+  it("a cluster untouched past the settled threshold takes cluster-archive", async () => {
+    seedHealthyDetail(daysAgo(8));
+    await getClusterDetail(GOOD_ID);
+    expect(vi.mocked(cacheLife).mock.calls).toEqual([
+      ["source-directory"],
+      ["cluster-archive"],
+    ]);
+  });
+
+  it("still tags the settled entry per id, so a later change drops it at once", async () => {
+    seedHealthyDetail(daysAgo(30));
+    await getClusterDetail(GOOD_ID);
+    expect(cacheTag).toHaveBeenCalledWith(`cluster-detail:${GOOD_ID}`, "clusters");
+  });
+
+  it("a cluster still inside the threshold keeps cluster-feed", async () => {
+    seedHealthyDetail(daysAgo(6));
+    await getClusterDetail(GOOD_ID);
+    expect(cacheLife).toHaveBeenCalledWith("cluster-feed");
+    expect(cacheLife).not.toHaveBeenCalledWith("cluster-archive");
+  });
+
+  it("settles exactly at the threshold, not a millisecond before", async () => {
+    const now = Date.now();
+    const justInside = new Date(now - SETTLED_AFTER_MS + 1000).toISOString();
+    const justOutside = new Date(now - SETTLED_AFTER_MS - 1000).toISOString();
+    expect(isSettledCluster(mkDetailWithUpdatedAt(justInside), now)).toBe(false);
+    expect(isSettledCluster(mkDetailWithUpdatedAt(justOutside), now)).toBe(true);
+  });
+
+  it("a degraded read beats settled: sources down still caches for minutes", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    responses.clusters = {
+      maybeSingle: { data: mkClusterRow({ updated_at: daysAgo(90) }), error: null },
+    };
+    responses.cluster_articles = { returns: { data: [], error: null } };
+    responses.sources = {
+      returns: { data: null, error: { message: "sources boom" } },
+    };
+    const detail = await getClusterDetail(GOOD_ID);
+    expect(detail!.sourcesUnavailable).toBe(true);
+    expect(cacheLife).not.toHaveBeenCalledWith("cluster-archive");
+    expect(vi.mocked(cacheLife).mock.calls).toEqual([["minutes"], ["minutes"]]);
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
+  it("isSettledCluster: a missing cluster and an unparseable stamp are never settled", () => {
+    const now = Date.now();
+    expect(isSettledCluster(null, now)).toBe(false);
+    expect(isSettledCluster(mkDetailWithUpdatedAt("not-a-date"), now)).toBe(false);
+    expect(isSettledCluster(mkDetailWithUpdatedAt(""), now)).toBe(false);
   });
 
   it("a genuine missing row is a successful answer: cluster-feed, and no live retry", async () => {

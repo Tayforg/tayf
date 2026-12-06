@@ -521,10 +521,27 @@ describe("every /_next/image producer in src/ applies the allowlist (e)", () => 
     ).toBe(false);
   });
 
-  it("only image-url.ts builds a /_next/image?url= string, and it gates it on the allowlist", () => {
-    const builders = files.filter((f) => f.code.includes("/_next/image?url="));
-    expect(builders.map((f) => f.rel)).toEqual(["src/lib/images/image-url.ts"]);
-    for (const f of builders) expect(f.code, f.rel).toContain("isAllowedRemoteImageUrl(");
+  // cost-1: /_next/image is gone — next.config sets images.loaderFile, and the
+  // two hand-rolled builders (firstPartyLogoUrl, optimizedThumbUrl) mint wsrv.nl
+  // URLs. The guard's point is unchanged: exactly one module turns an outlet URL
+  // into a renderable one, and it still checks the allowlist first.
+  it("nothing builds a /_next/image?url= string any more (cost-1)", () => {
+    expect(files.filter((f) => f.code.includes("/_next/image?url=")).map((f) => f.rel)).toEqual([]);
+  });
+
+  it("only image-url.ts mints a proxy URL from an outlet URL, and it gates it on the allowlist", () => {
+    // wsrv.ts defines wsrvUrl; loader.ts is next/image's loader and is reached
+    // only AFTER a render boundary has filtered with isAllowedRemoteImageUrl,
+    // so it is deliberately ungated (it also ships to the client bundle, where
+    // the generated host list has no business being). Everything else that
+    // turns a stored image_url into a renderable src goes through image-url.ts.
+    const callers = files
+      .filter((f) => f.code.includes("proxiedImageUrl(") && f.rel !== "src/lib/images/wsrv.ts")
+      .map((f) => f.rel)
+      .sort();
+    expect(callers).toEqual(["src/lib/images/image-url.ts", "src/lib/images/loader.ts"]);
+    const imageUrl = files.find((f) => f.rel === "src/lib/images/image-url.ts");
+    expect(imageUrl?.code).toContain("isAllowedRemoteImageUrl(");
   });
 
   it("no source file switches the optimizer off or re-opens it", () => {

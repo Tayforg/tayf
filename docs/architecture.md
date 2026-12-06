@@ -377,10 +377,15 @@ Tayf uses Next.js 16 Cache Components (`"use cache"` directive) with named cache
 
 | Profile | stale | revalidate | expire | Used by |
 |---|---|---|---|---|
-| `cluster-feed` | 60s | 300s | 3600s | Home feed, cluster detail, timeline, blindspots |
+| `cluster-feed` | 60s | 300s | 3600s | Home feed, cluster detail (live), timeline, blindspots |
+| `cluster-archive` | 3600s | 86400s | 2592000s | Cluster detail whose `updated_at` is over 7 days old |
 | `source-directory` | 60s | 300s | 3600s | Sources page, source profiles |
 
 Cache tags (`cacheTag`) enable targeted invalidation: `clusters`, `clusters-politics`, `cluster-detail:{id}`, `sources`, `articles`.
+
+**Settled cluster detail (cost-2).** `getClusterDetailCached` picks its profile from the outcome and then from the cluster's age: a degraded or failed read takes `minutes`, a cluster touched within `SETTLED_AFTER_MS` (7 days) takes `cluster-feed`, and anything older takes `cluster-archive`. A settled detail may therefore be served from cache for up to 30 days rather than 1 hour. That is safe because freshness here is driven by tags, not by the clock: `cluster-consumer` fires `revalidateTag('cluster-detail:<id>')` on every drain that touches the cluster and `/api/cron/headline` does the same after a neutral rewrite, so the window is only the backstop for a change that misses both. It does not affect the blindspot pill's `feedDelayHours` wait: a cluster is only 24 hours past `first_published` when that pill turns on, so its `updated_at` is far inside the 7-day threshold and it is still on `cluster-feed`.
+
+Why: the sitemap index advertises roughly 37.5K `/cluster/[id]` URLs back to April and `robots.txt` invites about 20 search and AI crawlers. On the 1-hour `cluster-feed` expire, every crawl of a months-old cluster was a full re-render (measured 2026-12-05: ~89 KB brotli, ~200 ms), which is where Fast Origin Transfer, ISR Writes and Fluid Active CPU went.
 
 The public Çerçeveleme makbuzu (migration 068) reuses the `cluster-feed` profile and the `cluster-detail:{id}` tag, and only ever runs when `FRAMING_RECEIPT_PUBLIC` is set; /oyun's Çerçeve endpoints (`GET`/`POST /api/oyun/cerceve*`) are always `Cache-Control: no-store`.
 
@@ -409,7 +414,7 @@ The viewport is dark-only (`themeColor: "#0c0806"`, `colorScheme: "dark"` in `sr
 - **Rate limiting** on mutating endpoints (admin POST, newsletter, cron ingest/backfill)
 - **CRON_SECRET** bearer token for cron endpoints
 - **robots.txt** disallows `/admin` and `/api/`
-- Wildcard `images.remotePatterns` — acceptable because image URLs enter only through the Deno-side `_shared/rss/normalize.ts` + `_shared/og-image.ts` pipeline, both gated by the `_shared/safe-fetch.ts` SSRF allowlist (DNS-resolves the host and rejects RFC1918, loopback, link-local, ULA, CGNAT, IPv6 documentation prefixes); never from user input
+- **No image endpoint on our origin** (cost-1). `images.loaderFile` points every `next/image` at `src/lib/images/loader.ts`, which hands the browser a `wsrv.nl` proxy URL, so `/_next/image` is never served and cannot be driven as an open proxy. Outlet image URLs still enter only through the Deno-side `_shared/rss/normalize.ts` + `_shared/og-image.ts` pipeline, both gated by the `_shared/safe-fetch.ts` SSRF allowlist (DNS-resolves the host and rejects RFC1918, loopback, link-local, ULA, CGNAT, IPv6 documentation prefixes); never from user input. `remotePatterns` is now the generated allowlist in `src/lib/images/remote-image-hosts.ts`, inert to Next while a custom loader is set but still the gate the render boundaries filter on
 - `FRAMING_RECEIPT_PUBLIC` defaults off (unset); the public cluster-page receipt it gates publishes counts only, never an outlet name
 - `framing_votes` (migration 068) stores a hashed, random per-session cookie id, never an IP or a user agent
 

@@ -817,15 +817,48 @@ async function fetchClusterDetail(id: string): Promise<ClusterDetail | null> {
 // without reading the clock on the hit path (cache-resilience.ts, section 4).
 // It is stamped only for a real, complete detail: not for a missing cluster
 // (`null`) and not for a degraded one.
+/**
+ * How long a cluster must go untouched before its detail is treated as settled
+ * (cost-2). `clusters.updated_at` moves whenever the consumer attaches a member
+ * or the headline cron writes a neutral title, so a week of silence means the
+ * story is done.
+ *
+ * This is a backstop, not the freshness mechanism: a real change fires
+ * `revalidateTag(`cluster-detail:<id>`)` from cluster-consumer and from
+ * /api/cron/headline, which drops the entry immediately whatever its window.
+ */
+export const SETTLED_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * True for a complete detail whose cluster has not moved in SETTLED_AFTER_MS.
+ * `now` is passed in rather than read here so the cached body keeps its single
+ * clock read. A missing cluster (`null`) is never settled — it may appear at any
+ * moment, so it keeps the short window.
+ */
+export function isSettledCluster(
+  detail: ClusterDetail | null,
+  now: number,
+): boolean {
+  if (detail === null) return false;
+  const updated = Date.parse(detail.cluster.updated_at);
+  if (!Number.isFinite(updated)) return false;
+  return now - updated >= SETTLED_AFTER_MS;
+}
+
 async function getClusterDetailCached(id: string) {
   "use cache: remote";
   cacheTag(`cluster-detail:${id}`, "clusters");
   const r = await attemptCached("cluster-detail", () => fetchClusterDetail(id));
+  // ONE clock read, shared by the settled test and the `at` stamp below.
+  const now = Date.now();
   // One literal per call: Next 16.4 types cacheLife as single-literal overloads.
-  if (r.ok && !r.data?.sourcesUnavailable) cacheLife("cluster-feed");
-  else cacheLife("minutes");
+  // Exactly one of these three runs. A settled cluster takes the long window
+  // (cost-2); everything else keeps the behaviour it had.
+  if (!r.ok || r.data?.sourcesUnavailable) cacheLife("minutes");
+  else if (isSettledCluster(r.data, now)) cacheLife("cluster-archive");
+  else cacheLife("cluster-feed");
   return r.ok && r.data !== null && !r.data.sourcesUnavailable
-    ? { ...r, at: Date.now() }
+    ? { ...r, at: now }
     : r;
 }
 

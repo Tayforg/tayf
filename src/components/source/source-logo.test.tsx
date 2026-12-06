@@ -23,7 +23,7 @@ import {
 
 const S2 = "https://www.google.com/s2/favicons?domain=gazete.net&sz=64";
 const S2_PROXY_PREFIX =
-  'src="/_next/image?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons';
+  'src="https://wsrv.nl/?url=https%3A%2F%2Fwww.google.com%2Fs2%2Ffavicons';
 
 const IMG_CLASS = "h-8 w-8 rounded shrink-0 object-contain";
 const SQUARE_CLASS = "h-8 w-8 rounded shrink-0 bg-muted/60";
@@ -36,7 +36,7 @@ const squareTile = (letter: string, outer = SQUARE_CLASS) =>
   `<span aria-hidden="true" class="${outer}"><span class="${MONOGRAM_CLASS}">${letter}</span></span>`;
 
 describe("SourceLogo — URL routing", () => {
-  it("routes a Google S2 favicon through /_next/image at the default width (64)", () => {
+  it("routes a Google S2 favicon through the wsrv proxy at the default width (64)", () => {
     const html = renderToStaticMarkup(
       <SourceLogo
         logoUrl={S2}
@@ -131,7 +131,7 @@ describe("SourceLogo — request width derives from size", () => {
     expect(render({ width: 96 })).toContain(`src="${attr(firstPartyLogoUrl(S2, 96))}"`);
   });
 
-  it("every derived width is one /_next/image accepts (a configured imageSizes entry)", () => {
+  it("every derived width is a configured imageSizes entry", () => {
     for (const size of [undefined, 14, 16, 24]) {
       expect(render({ size })).toMatch(/&amp;w=(?:32|64)&amp;q=75/);
     }
@@ -350,7 +350,7 @@ describe("SourceLogo — a failed Google S2 logo still shows the S2 URL through 
   it.each([
     "https://www.google.com/s2/favicons?domain=gazete.net&sz=64",
     "https://www.google.com/s2/favicons?domain=krttv.com.tr&sz=64",
-  ])("%s is routed through /_next/image and the image is not replaced up front", (url) => {
+  ])("%s is routed through the wsrv proxy and the image is not replaced up front", (url) => {
     const html = renderToStaticMarkup(
       <SourceLogo
         logoUrl={url}

@@ -22,7 +22,7 @@ import { isAllowedRemoteImageUrl } from "./remote-image-hosts";
 //    the card can heal existing rows that still carry `https://h//x.jpg` or
 //    a protocol-relative `//cdn/x.jpg`).
 //  - firstPartyLogoUrl routes Google S2 favicon URLs (the ~44 source logos on
-//    the home page) through our own /_next/image so the browser never talks
+//    the home page) through the wsrv proxy so the browser never talks
 //    to google.com and gets the already-sized, cached variant.
 // ---------------------------------------------------------------------------
 
@@ -78,22 +78,22 @@ describe("isOptimizableImageUrl (re-export)", () => {
 describe("firstPartyLogoUrl", () => {
   const S2 = "https://www.google.com/s2/favicons?domain=ntv.com.tr&sz=64";
 
-  it("routes a Google S2 favicon URL through /_next/image (default width 64)", () => {
+  it("routes a Google S2 favicon URL through the wsrv proxy (default width 64)", () => {
     expect(firstPartyLogoUrl(S2)).toBe(
-      `/_next/image?url=${encodeURIComponent(S2)}&w=64&q=75`,
+      `https://wsrv.nl/?url=${encodeURIComponent(S2)}&w=64&q=75&output=webp&we`,
     );
   });
 
   it("also routes the bare google.com host", () => {
     const u = "https://google.com/s2/favicons?domain=a.com";
     expect(firstPartyLogoUrl(u)).toBe(
-      `/_next/image?url=${encodeURIComponent(u)}&w=64&q=75`,
+      `https://wsrv.nl/?url=${encodeURIComponent(u)}&w=64&q=75&output=webp&we`,
     );
   });
 
   it("honours an allowed width (128)", () => {
     expect(firstPartyLogoUrl(S2, 128)).toBe(
-      `/_next/image?url=${encodeURIComponent(S2)}&w=128&q=75`,
+      `https://wsrv.nl/?url=${encodeURIComponent(S2)}&w=128&q=75&output=webp&we`,
     );
   });
 
@@ -104,7 +104,7 @@ describe("firstPartyLogoUrl", () => {
   it("only ever routes a URL the image allowlist accepts (api-1: the S2 path is listed explicitly)", () => {
     for (const u of [S2, "https://google.com/s2/favicons?domain=a.com"]) {
       const routed = firstPartyLogoUrl(u);
-      expect(routed?.startsWith("/_next/image?url=")).toBe(true);
+      expect(routed?.startsWith("https://wsrv.nl/?url=")).toBe(true);
       expect(isAllowedRemoteImageUrl(u)).toBe(true);
     }
   });
@@ -165,23 +165,23 @@ describe("isPlaceholderImageUrl (re-export)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// perf-2: /source/<slug> thumbnails go through /_next/image at the slot size
+// perf-2: /source/<slug> thumbnails go through the wsrv proxy at the slot size
 // (80 px slot, 1x/2x/3x = 128 / 160 / 256 in next.config imageSizes) instead of
 // shipping the publisher's full-size original to the browser.
 // ---------------------------------------------------------------------------
 
 describe("optimizedThumbUrl", () => {
-  // A host on the generated /_next/image allowlist (api-1).
+  // A host on the generated proxy allowlist (api-1).
   const SRC = "https://img.piri.net/a.jpg";
   const ENC = "https%3A%2F%2Fimg.piri.net%2Fa.jpg";
 
-  it.each([128, 160, 256])("returns the next/image optimizer key for w=%i", (w) => {
-    expect(optimizedThumbUrl(SRC, w)).toBe(`/_next/image?url=${ENC}&w=${w}&q=75`);
+  it.each([128, 160, 256])("returns the wsrv proxy URL for w=%i", (w) => {
+    expect(optimizedThumbUrl(SRC, w)).toBe(`https://wsrv.nl/?url=${ENC}&w=${w}&q=75&output=webp&we`);
   });
 
   it("normalises first: a protocol-relative URL with a doubled slash is healed", () => {
     expect(optimizedThumbUrl("//img.piri.net//a.jpg", 128)).toBe(
-      `/_next/image?url=${ENC}&w=128&q=75`,
+      `https://wsrv.nl/?url=${ENC}&w=128&q=75&output=webp&we`,
     );
   });
 
@@ -194,7 +194,7 @@ describe("optimizedThumbUrl", () => {
         "file://image.hurimg.com/i/hurriyet/75/620x350/6ad8d7b322393fcfc7d3c38b.jpg",
         128,
       ),
-    ).toBe(`/_next/image?url=${encodeURIComponent(healed)}&w=128&q=75`);
+    ).toBe(`https://wsrv.nl/?url=${encodeURIComponent(healed)}&w=128&q=75&output=webp&we`);
   });
 
   it("still gates a file:// URL on the allowlist: healing is not a licence to render any host", () => {
@@ -207,22 +207,22 @@ describe("optimizedThumbUrl", () => {
   // h30-abuse-4: only the QUERY_HOSTS families may carry a query string.
   it("encodes a query string into the url parameter on a QUERY_HOSTS host", () => {
     expect(optimizedThumbUrl("https://cdn.img.anlatilaninotesi.com.tr/a.jpg?w=1&h=2", 160)).toBe(
-      "/_next/image?url=https%3A%2F%2Fcdn.img.anlatilaninotesi.com.tr%2Fa.jpg%3Fw%3D1%26h%3D2&w=160&q=75",
+      "https://wsrv.nl/?url=https%3A%2F%2Fcdn.img.anlatilaninotesi.com.tr%2Fa.jpg%3Fw%3D1%26h%3D2&w=160&q=75&output=webp&we",
     );
     const resizer =
       "https://ia.tmgrup.com.tr/a15c1e/385/228/0/0/1216/720?u=https://i.tmgrup.com.tr/anews/v1/2026/10/21/14-20-1792586090125.jpeg";
     expect(optimizedThumbUrl(resizer, 128)).toBe(
-      `/_next/image?url=${encodeURIComponent(resizer)}&w=128&q=75`,
+      `https://wsrv.nl/?url=${encodeURIComponent(resizer)}&w=128&q=75&output=webp&we`,
     );
   });
 
   it("returns null (the placeholder path) for a query-bearing URL on a host that is not a QUERY_HOSTS family", () => {
-    // Not a broken /_next/image URL the optimizer would answer 400 for.
+    // Not a broken proxy URL that would answer an error.
     expect(optimizedThumbUrl("https://img.piri.net/a.jpg?w=1&h=2", 160)).toBeNull();
     expect(optimizedThumbUrl("https://cdn.karar.com/news/1945775.jpg?cb=1", 128)).toBeNull();
     // ...while the same image without the query still gets an optimizer URL.
     expect(optimizedThumbUrl("https://cdn.karar.com/news/1945775.jpg", 128)).toBe(
-      "/_next/image?url=https%3A%2F%2Fcdn.karar.com%2Fnews%2F1945775.jpg&w=128&q=75",
+      "https://wsrv.nl/?url=https%3A%2F%2Fcdn.karar.com%2Fnews%2F1945775.jpg&w=128&q=75&output=webp&we",
     );
     expect(optimizedThumbUrl("https://cdn.karar.com/news/1945775.jpg?", 128)).not.toBeNull();
   });
@@ -238,7 +238,7 @@ describe("optimizedThumbUrl", () => {
       expect(optimizedThumbUrl(u, 128), u).toBeNull();
     }
     expect(optimizedThumbUrl("https://cdn.karar.com/news/foto%2312.jpg", 128)).toBe(
-      "/_next/image?url=https%3A%2F%2Fcdn.karar.com%2Fnews%2Ffoto%252312.jpg&w=128&q=75",
+      "https://wsrv.nl/?url=https%3A%2F%2Fcdn.karar.com%2Fnews%2Ffoto%252312.jpg&w=128&q=75&output=webp&we",
     );
   });
 
@@ -303,22 +303,22 @@ describe("render path heals stored hunt-15 image URLs (no backfill)", () => {
 
   it("optimizedThumbUrl serves aksam's broken /imgsdisk2026/ spelling from the real path", () => {
     expect(optimizedThumbUrl("https://img3.aksam.com.tr/imgsdisk2026/11/01/x_2.jpg", 256)).toBe(
-      `/_next/image?url=${enc("https://img3.aksam.com.tr/imgsdisk/2026/11/01/x_2.jpg")}&w=256&q=75`,
+      `https://wsrv.nl/?url=${enc("https://img3.aksam.com.tr/imgsdisk/2026/11/01/x_2.jpg")}&w=256&q=75&output=webp&we`,
     );
   });
 
   it("optimizedThumbUrl serves an Oksijen 150x84 and a BBC ws/240 row at the large variant", () => {
     expect(optimizedThumbUrl("https://i.gazeteoksijen.com/2/150/84/storage/a.jpg", 160)).toBe(
-      `/_next/image?url=${enc("https://i.gazeteoksijen.com/2/1280/720/storage/a.jpg")}&w=160&q=75`,
+      `https://wsrv.nl/?url=${enc("https://i.gazeteoksijen.com/2/1280/720/storage/a.jpg")}&w=160&q=75&output=webp&we`,
     );
     expect(optimizedThumbUrl("https://ichef.bbci.co.uk/ace/ws/240/cpsprodpb/a.jpg", 160)).toBe(
-      `/_next/image?url=${enc("https://ichef.bbci.co.uk/ace/standard/976/cpsprodpb/a.jpg")}&w=160&q=75`,
+      `https://wsrv.nl/?url=${enc("https://ichef.bbci.co.uk/ace/standard/976/cpsprodpb/a.jpg")}&w=160&q=75&output=webp&we`,
     );
   });
 
   it("optimizedThumbUrl turns a stored YouTube embed into its allowlisted poster", () => {
     expect(optimizedThumbUrl("https://www.youtube.com/embed/2lKJof-8DeE", 128)).toBe(
-      `/_next/image?url=${enc("https://img.youtube.com/vi/2lKJof-8DeE/hqdefault.jpg")}&w=128&q=75`,
+      `https://wsrv.nl/?url=${enc("https://img.youtube.com/vi/2lKJof-8DeE/hqdefault.jpg")}&w=128&q=75&output=webp&we`,
     );
   });
 
@@ -348,11 +348,11 @@ describe("optimizedThumbSrcSet", () => {
   it("returns the 128 src and the 128w/160w/256w srcSet", () => {
     const enc = "https%3A%2F%2Fimg.piri.net%2Fa.jpg";
     expect(optimizedThumbSrcSet("https://img.piri.net/a.jpg")).toEqual({
-      src: `/_next/image?url=${enc}&w=128&q=75`,
+      src: `https://wsrv.nl/?url=${enc}&w=128&q=75&output=webp&we`,
       srcSet:
-        `/_next/image?url=${enc}&w=128&q=75 128w, ` +
-        `/_next/image?url=${enc}&w=160&q=75 160w, ` +
-        `/_next/image?url=${enc}&w=256&q=75 256w`,
+        `https://wsrv.nl/?url=${enc}&w=128&q=75&output=webp&we 128w, ` +
+        `https://wsrv.nl/?url=${enc}&w=160&q=75&output=webp&we 160w, ` +
+        `https://wsrv.nl/?url=${enc}&w=256&q=75&output=webp&we 256w`,
     });
   });
 
@@ -372,13 +372,13 @@ describe("optimizedThumbSrcSet", () => {
     const u = "https://cdn.img.anlatilaninotesi.com.tr/a.jpg?w=1";
     const t = optimizedThumbSrcSet(u);
     expect(t).not.toBeNull();
-    expect(t?.srcSet).toContain(`${encodeURIComponent(u)}&w=256&q=75 256w`);
+    expect(t?.srcSet).toContain(`${encodeURIComponent(u)}&w=256&q=75&output=webp&we 256w`);
   });
 
   it("never contains a raw publisher URL", () => {
     const t = optimizedThumbSrcSet("https://img.piri.net/a.jpg");
     expect(t?.srcSet).not.toContain("https://img.piri.net");
-    expect(t?.src.startsWith("/_next/image?url=")).toBe(true);
+    expect(t?.src.startsWith("https://wsrv.nl/?url=")).toBe(true);
   });
 });
 

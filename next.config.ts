@@ -132,6 +132,25 @@ const nextConfig: NextConfig = {
       expire: 3600,
     },
     // Source directory shifts weekly; 5-minute cache is plenty fresh.
+    // cost-2: a cluster nobody has touched in a week is settled — the news
+    // cycle has moved on and nothing rewrites it. It stays correct under a long
+    // window because invalidation here is by TAG, not by clock:
+    // cluster-consumer fires revalidateTag(`cluster-detail:<id>`) on every drain
+    // that touches the cluster, and the headline cron does the same after a
+    // neutral rewrite. The window is only the backstop for a change that misses
+    // both.
+    //
+    // Why it matters: the sitemap index advertises ~37.5K /cluster/[id] URLs
+    // back to April, and robots.txt invites ~20 search and AI crawlers. On the
+    // 1 h `cluster-feed` expire, every bot visit to a months-old cluster was a
+    // full re-render — measured 2026-12-05 at ~89 KB brotli and ~200 ms per
+    // page, which is where Fast Origin Transfer (80 GB), ISR Writes (1.3M) and
+    // Fluid Active CPU went. Under this profile those crawls are cache hits.
+    'cluster-archive': {
+      stale: 3600,
+      revalidate: 86400,
+      expire: 2592000,
+    },
     'source-directory': {
       stale: 60,
       revalidate: 300,
@@ -161,6 +180,13 @@ const nextConfig: NextConfig = {
     },
   },
   images: {
+    // cost-1: every <Image> renders through src/lib/images/loader.ts (wsrv.nl)
+    // instead of /_next/image. remotePatterns/qualities/minimumCacheTTL/
+    // maximumResponseBody below are inert while a custom loader is set — kept
+    // because src/lib/images/remote-image-hosts.ts still gates which outlet
+    // hosts we are willing to proxy at all, and its guard tests read them.
+    loader: "custom",
+    loaderFile: "./src/lib/images/loader.ts",
     remotePatterns: IMAGE_REMOTE_PATTERNS,
     minimumCacheTTL: 86400,
     qualities: [50, 75, 90],
